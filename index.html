@@ -2075,6 +2075,71 @@ function initDiasFromLive() {
 // Pax, horario y monto manual NO se guardan por jornada: los días 2..N heredan
 // el pax/horario del Día 1 (lo que ya quedó cargado en el form).
 // Devuelve true si el previo era multi-día (para avisarle al comercial).
+// Restaura un presupuesto guardado. `rawMeta` es la columna Y (diasJson);
+// si viene, manda ella. Si no (presupuestos anteriores al 10/09/2026), caemos
+// a reconstruir las jornadas desde el campo `dia` de los propios ítems.
+// Devuelve {multi, meta} para el aviso al comercial.
+// Vuelve IVA / descuento / modo de precio a los valores de un presupuesto nuevo.
+function resetCondicionesPresupuesto() {
+  const modeEl = document.getElementById('f-precio-mode');
+  if (modeEl) modeEl.value = 'auto';
+  if (typeof togglePanelManual === 'function') togglePanelManual();
+  if (typeof setIvaMode === 'function') setIvaMode(false);
+  if (typeof setDiscType === 'function') setDiscType('pct');
+  discountValue = 0;
+  _sv('f-discount', '');
+  _sv('f-disc-reason', '');
+}
+function restorePresuState(rawMeta, itemsFlat) {
+  let meta = null;
+  if (rawMeta) { try { meta = JSON.parse(rawMeta); } catch (e) { meta = null; } }
+  if (!meta || !Array.isArray(meta.dias) || !meta.dias.length) {
+    // Previo viejo: no sabemos qué IVA ni qué descuento tenía. Volvemos a los
+    // defaults en vez de dejar pegados los del presupuesto que estabas mirando
+    // antes — si no, alcanzaba con abrir dos previos seguidos para mandarle a un
+    // cliente un 15% que nunca se le había ofrecido.
+    resetCondicionesPresupuesto();
+    return { multi: restoreDiasFromPrevioItems(itemsFlat), meta: false };
+  }
+
+  // Condiciones del presupuesto entero (compartidas por todos los días).
+  const modeEl = document.getElementById('f-precio-mode');
+  if (modeEl && typeof meta.precioMode === 'string') modeEl.value = meta.precioMode;
+  if (typeof setIvaMode === 'function') setIvaMode(!!meta.iva);
+  if (typeof setDiscType === 'function') setDiscType(meta.descTipo === 'amt' ? 'amt' : 'pct');
+  discountValue = +meta.descValor || 0;
+  _sv('f-discount', discountValue || '');
+  _sv('f-disc-reason', meta.descMotivo || '');
+
+  // Los ítems se reparten por su campo `dia`; con una sola jornada van todos ahí.
+  const buckets = meta.dias.map(() => []);
+  (itemsFlat || []).forEach(it => {
+    let n = Math.max(1, parseInt(it.dia, 10) || 1);
+    if (n > buckets.length) n = buckets.length;
+    const limpio = Object.assign({}, it);
+    delete limpio.dia; delete limpio.diaFecha;
+    buckets[n - 1].push(limpio);
+  });
+
+  // Fecha y pax del Día 1: si la meta no los trae, respetamos lo que ya cargó
+  // la cabecera desde el Sheet en vez de blanquearlos.
+  const fechaForm = _v('f-event-date'), paxForm = _v('f-pax');
+  dias = meta.dias.map((d, i) => ({
+    items: buckets[i],
+    fecha: d.fecha || (i === 0 ? fechaForm : ''),
+    pax: d.pax || (i === 0 ? paxForm : ''),
+    start: d.start || '',
+    end: d.end || '',
+    manualMonto: d.manualMonto || '',
+    manualTipo: d.manualTipo || 'persona',
+    manualJornadas: d.manualJornadas || '1'
+  }));
+  activeDia = 0;
+  loadDiaToLive(0);
+  renderDiaTabs();
+  if (typeof togglePanelManual === 'function') togglePanelManual();
+  return { multi: dias.length > 1, meta: true };
+}
 function restoreDiasFromPrevioItems(arr) {
   const base = dayFromLive();
   const grupos = new Map();
@@ -2717,6 +2782,38 @@ function exportItemsJson() {
   });
   return JSON.stringify(flat);
 }
+// === META DEL PRESUPUESTO (columna Y del Sheet) ===
+// itemsJson guarda QUÉ se cotizó; esto guarda CÓMO: fecha, pax, horario y monto
+// manual de CADA jornada + el IVA y el descuento global del presupuesto entero.
+// Sin esto, recuperar un previo perdía el pax por día (todas las jornadas
+// tomaban el del Día 1), los horarios y el descuento pactado con el cliente.
+function exportPresuMeta() {
+  syncActiveDiaFromLive();
+  return JSON.stringify({
+    v: 1,
+    precioMode: livePrecioMode(),
+    iva: !!ivaMode,
+    descTipo: discountType,
+    descValor: +discountValue || 0,
+    descMotivo: (document.getElementById('f-disc-reason') || {}).value || '',
+    dias: dias.map(d => ({
+      fecha: d.fecha || '',
+      pax: d.pax || '',
+      start: d.start || '',
+      end: d.end || '',
+      manualMonto: d.manualMonto || '',
+      manualTipo: d.manualTipo || 'persona',
+      manualJornadas: d.manualJornadas || '1'
+    }))
+  });
+}
+// ¿Vale la pena escribir la meta? Con ítems, en multi-jornada o en modo manual
+// sí. En un export de cabecera sin nada cargado NO, para no pisar con un día
+// vacío la meta que ya estaba guardada en la fila.
+function debeGuardarMeta() {
+  return totalItemsCount() > 0 || dias.length > 1 || livePrecioMode() === 'manual';
+}
+
 // HTML de los ítems de UN día (mismo markup que usaba el doc antes).
 function docItemsHtml(arr, isManual) {
   if (isManual) {
@@ -3697,6 +3794,10 @@ function registerInSheet() {
   if (totalItemsCount() > 0) {
     payload.itemsJson = exportItemsJson();
   }
+  // Y — meta del presupuesto (jornadas + IVA + descuento).
+  if (debeGuardarMeta()) {
+    payload.diasJson = exportPresuMeta();
+  }
 
   // El Web App del bound es público y emite Access-Control-Allow-Origin: *,
   // así que podemos usar mode:'cors' y leer la respuesta real (json.ok) en
@@ -4107,14 +4208,16 @@ function cargarPrevio(item) {
     items = [];
   }
 
-  // Si el previo era multi-jornada, lo volvemos a partir en días; si no,
-  // queda como evento de un solo día (comportamiento de siempre).
-  const multiRestaurado = restoreDiasFromPrevioItems(items);
+  // Restauramos jornadas + condiciones (IVA / descuento / modo de precio).
+  const rest = restorePresuState(item.diasJson, items);
+  const multiRestaurado = rest.multi;
   cerrarModalPrevios();
   renderItems();
   refreshTotals();
   updateSessionBadge();
-  if (multiRestaurado) {
+  if (multiRestaurado && rest.meta) {
+    showSheetToast(`📅 ${dias.length} jornadas restauradas con su pax y horario`);
+  } else if (multiRestaurado) {
     showSheetToast(`📅 Evento de ${dias.length} días restaurado — revisá pax y horario de cada jornada`);
   } else if (tieneInternal) {
     showSheetToast('📂 Presupuesto cargado — el próximo export ACTUALIZA el registro');
@@ -4646,6 +4749,9 @@ async function actualizarLeadConMonto() {
   if (totalItemsCount() > 0) {
     payload.detalle = detalle;
     payload.itemsJson = itemsJson;
+  }
+  if (debeGuardarMeta()) {
+    payload.diasJson = exportPresuMeta();
   }
 
   showSheetToast('🔄 Sincronizando monto en la fila del lead…');
@@ -5629,10 +5735,23 @@ function abrirAgendadorConfirmado(scope) {
         .map(i => `${i.qty}x ${i.name}`).join(' · ');
       return `DÍA ${idx + 1}${fc}: ${its}`;
     }).join('  ||  ');
-    const fechasInd = dias.map(d => d.fecha).filter(Boolean);
+    // Ojo con el orden: paxIndividuales y horariosIndividuales tienen que
+    // quedar alineados índice a índice con fechasIndividuales, así que los tres
+    // salen de la MISMA lista de días con fecha (un día sin fecha correría todo).
+    const conFecha = dias.filter(d => d.fecha);
+    const fechasInd = conFecha.map(d => d.fecha);
     if (fechasInd.length) {
       params.set('fechasIndividuales', fechasInd.join(','));
       params.set('fecha', fechasInd[0]); // fecha primaria = primer día
+      // Pax y horario propios de cada jornada: sin esto, los eventos de
+      // Calendar de los días 2..N le mostraban a cocina el pax del Día 1.
+      const paxInd = conFecha.map(d => (d.pax || '').toString().trim());
+      const horInd = conFecha.map(d => {
+        const par = (d.start || '') + '-' + (d.end || '');
+        return par === '-' ? '' : par;
+      });
+      if (paxInd.some(Boolean)) params.set('paxIndividuales', paxInd.join(','));
+      if (horInd.some(Boolean)) params.set('horariosIndividuales', horInd.join(','));
     }
   } else {
     // Un solo día: clasificamos los ítems por momento gastronómico y los

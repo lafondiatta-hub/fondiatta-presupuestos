@@ -2069,6 +2069,47 @@ function initDiasFromLive() {
   activeDia = 0;
   renderDiaTabs();
 }
+// Reconstruye `dias` desde los ítems de un presupuesto guardado. El Sheet los
+// guarda aplanados en un solo array, pero cada ítem de un evento multi-jornada
+// lleva `dia` (1..N) y `diaFecha` → con eso alcanza para volver a partirlo.
+// Pax, horario y monto manual NO se guardan por jornada: los días 2..N heredan
+// el pax/horario del Día 1 (lo que ya quedó cargado en el form).
+// Devuelve true si el previo era multi-día (para avisarle al comercial).
+function restoreDiasFromPrevioItems(arr) {
+  const base = dayFromLive();
+  const grupos = new Map();
+  (arr || []).forEach(it => {
+    const n = Math.max(1, parseInt(it.dia, 10) || 1);
+    if (!grupos.has(n)) grupos.set(n, { fecha: '', items: [] });
+    const g = grupos.get(n);
+    if (!g.fecha && it.diaFecha) g.fecha = it.diaFecha;
+    // `dia`/`diaFecha` son metadata del guardado: la verdad pasa a ser dias[].
+    const limpio = Object.assign({}, it);
+    delete limpio.dia; delete limpio.diaFecha;
+    g.items.push(limpio);
+  });
+  // 0 ó 1 jornada → mismo comportamiento de siempre (1 día = el estado vivo).
+  if (grupos.size <= 1) { initDiasFromLive(); return false; }
+
+  dias = Array.from(grupos.keys()).sort((a, b) => a - b).map((n, idx) => {
+    const g = grupos.get(n);
+    return {
+      items: g.items,
+      // El Día 1 se queda con la fecha que ya vino del Sheet si el ítem no la trae.
+      fecha: g.fecha || (idx === 0 ? base.fecha : ''),
+      pax: base.pax,
+      start: base.start,
+      end: base.end,
+      manualMonto: idx === 0 ? base.manualMonto : '',
+      manualTipo: base.manualTipo || 'persona',
+      manualJornadas: idx === 0 ? (base.manualJornadas || '1') : '1'
+    };
+  });
+  activeDia = 0;
+  loadDiaToLive(0);   // items global + DOM = Día 1
+  renderDiaTabs();
+  return true;
+}
 // Vuelca verdad viva → dias[activeDia]. Idempotente y barato.
 function syncActiveDiaFromLive() {
   if (!dias.length) { initDiasFromLive(); return; }
@@ -4066,13 +4107,16 @@ function cargarPrevio(item) {
     items = [];
   }
 
-  // Un previo se carga como evento de 1 día (los previos no guardan jornadas).
-  initDiasFromLive();
+  // Si el previo era multi-jornada, lo volvemos a partir en días; si no,
+  // queda como evento de un solo día (comportamiento de siempre).
+  const multiRestaurado = restoreDiasFromPrevioItems(items);
   cerrarModalPrevios();
   renderItems();
   refreshTotals();
   updateSessionBadge();
-  if (tieneInternal) {
+  if (multiRestaurado) {
+    showSheetToast(`📅 Evento de ${dias.length} días restaurado — revisá pax y horario de cada jornada`);
+  } else if (tieneInternal) {
     showSheetToast('📂 Presupuesto cargado — el próximo export ACTUALIZA el registro');
   } else {
     showSheetToast('📂 Cabecera cargada — armá el detalle; al exportar se sincroniza monto e items en esta fila');

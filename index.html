@@ -1391,6 +1391,7 @@ input,select,textarea{font-family:inherit;font-size:14px}
             <option value="Colo">Colo</option>
             <option value="JP">JP</option>
             <option value="Ako">Ako</option>
+            <option value="Nahue">Nahue</option>
           </select>
         </div>
         <div class="pf-field"><label>Tipo de Evento</label><input type="text" id="pf-tipo"></div>
@@ -2343,7 +2344,7 @@ const vendorContacts = {
   'Camba': { name: 'Santiago Cambaceres', phone: '+54 11 2173-2060', email: 'santiago@lafondiatta.com' },
   'Chino': { name: 'Juan Griep',          phone: '', email: '' },
   'Zenon': { name: 'Zenón Lobo',          phone: '', email: '' },
-  'Nahue': { name: 'Nahuel Espinosa',     phone: '', email: '' }
+  'Nahue': { name: 'Nahuel Espinosa',     phone: '', email: 'nahuel@lafondiatta.com' }
 };
 
 // === UTILS ===
@@ -3956,6 +3957,7 @@ function normalizeVendedorLF_(v) {
   if (s==='ako'||s.includes('caprarola')) return 'Ako';
   if (s==='camba'||s==='sc'||s==='santi'||s==='santiago'||s==='negro'||s.includes('cambaceres')) return 'Camba';
   if (s==='chino'||s.includes('griep')) return 'Chino';
+  if (s==='nahue'||s==='nahuel'||s.includes('espinosa')) return 'Nahue';
   if (s==='dolo'||s==='dolores'||s.includes('bolo')) return 'Dolo';
   if (s==='og') return 'OG';
   if (s==='tdn') return 'TDN';
